@@ -45,7 +45,7 @@ jobs:
           projectPath: app
           tagName: ${{ github.ref_name }}
           releaseName: "DLsite Downloader ${{ github.ref_name }}"
-          releaseDraft: true
+          releaseDraft: false
           prerelease: false
           # NSIS = the updater-friendly Windows target; MSI as a plain installer.
           # tauri-action also uploads latest.json (updater manifest) automatically.
