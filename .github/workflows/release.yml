@@ -1,0 +1,48 @@
+name: release
+
+# Build + publish the Windows installer when a version tag is pushed
+# (e.g. `git tag v0.1.0 && git push origin v0.1.0`), or run manually.
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+
+permissions:
+  contents: write # create the GitHub Release + upload assets
+
+jobs:
+  release-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: app/src-tauri -> target
+
+      - name: Install frontend deps
+        working-directory: app
+        run: bun install --frozen-lockfile
+
+      - name: Build + release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: app
+          tagName: ${{ github.ref_name }}
+          releaseName: "DLsite Downloader ${{ github.ref_name }}"
+          releaseDraft: true
+          prerelease: false
+          # NSIS .exe + MSI installers
+          args: --bundles nsis,msi
