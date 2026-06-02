@@ -38,11 +38,15 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Updater signing — set these as repo secrets (see below).
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           projectPath: app
           tagName: ${{ github.ref_name }}
           releaseName: "DLsite Downloader ${{ github.ref_name }}"
           releaseDraft: true
           prerelease: false
-          # NSIS .exe + MSI installers
+          # NSIS = the updater-friendly Windows target; MSI as a plain installer.
+          # tauri-action also uploads latest.json (updater manifest) automatically.
           args: --bundles nsis,msi

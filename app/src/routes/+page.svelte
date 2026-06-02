@@ -2,6 +2,8 @@
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
   import { onMount } from "svelte";
+  import { check } from "@tauri-apps/plugin-updater";
+  import { relaunch } from "@tauri-apps/plugin-process";
   import {
     ChevronRight,
     Folder,
@@ -77,6 +79,49 @@
 
   // ----- settings -----
   let concurrency = $state(3);
+
+  // ----- auto-update -----
+  let updateVersion = $state("");
+  let updating = $state(false);
+  let updateStatus = $state("");
+  let pendingUpdate: any = null;
+
+  async function checkUpdate() {
+    try {
+      const u = await check();
+      if (u) {
+        pendingUpdate = u;
+        updateVersion = u.version;
+      }
+    } catch (_) {
+      /* offline / no updater configured — ignore */
+    }
+  }
+  async function applyUpdate() {
+    if (!pendingUpdate) return;
+    updating = true;
+    let total = 0;
+    let got = 0;
+    try {
+      await pendingUpdate.downloadAndInstall((ev: any) => {
+        if (ev.event === "Started") {
+          total = ev.data.contentLength ?? 0;
+          updateStatus = "Downloading update…";
+        } else if (ev.event === "Progress") {
+          got += ev.data.chunkLength ?? 0;
+          updateStatus = total
+            ? `Updating ${Math.floor((got * 100) / total)}%`
+            : "Updating…";
+        } else if (ev.event === "Finished") {
+          updateStatus = "Restarting…";
+        }
+      });
+      await relaunch();
+    } catch (e) {
+      updateStatus = "Update failed: " + String(e);
+      updating = false;
+    }
+  }
 
   // ----- progress / log -----
   type LogLine = { t: string; msg: string; kind: "info" | "ok" | "err" };
@@ -268,6 +313,7 @@
   }
 
   onMount(async () => {
+    checkUpdate();
     await listen<any>("download-progress", (ev) => {
       const p = ev.payload;
       switch (p.phase) {
@@ -450,6 +496,23 @@
       >
     {/if}
   </header>
+
+  {#if updateVersion}
+    <div class="mx-4 mt-3 flex items-center gap-3 rounded border border-sky-900 bg-sky-950 px-3 py-2 text-sm text-sky-200">
+      <span>Update available: v{updateVersion}</span>
+      {#if updateStatus}
+        <span class="text-sky-400">{updateStatus}</span>
+      {/if}
+      <button
+        class="ml-auto rounded bg-sky-600 px-3 py-1 text-xs font-medium hover:bg-sky-500 disabled:opacity-50"
+        disabled={updating}
+        onclick={applyUpdate}>{updating ? "Updating…" : "Update & restart"}</button
+      >
+      {#if !updating}
+        <button class="rounded bg-zinc-800 px-3 py-1 text-xs hover:bg-zinc-700" onclick={() => (updateVersion = "")}>Later</button>
+      {/if}
+    </div>
+  {/if}
 
   {#if error}
     <div class="mx-4 mt-3 rounded border border-red-900 bg-red-950 px-3 py-2 text-sm text-red-300">
