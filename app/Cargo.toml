@@ -1,0 +1,24 @@
+# Cargo workspace root.
+# Members:
+#   - src-tauri      : the Tauri desktop app (UI shell, wires to dl-core)
+#   - crates/dl-core : the DLsite protocol + remote-zip engine (port of range_probe.py)
+[workspace]
+members = ["src-tauri", "crates/dl-core"]
+resolver = "2"
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+authors = ["ahmad"]
+
+[workspace.dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "cookies", "stream", "json"] }
+tokio = { version = "1", features = ["full"] }
+anyhow = "1"
+thiserror = "2"
+flate2 = "1"
+futures-util = "0.3"
+encoding_rs = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2"

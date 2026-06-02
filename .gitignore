@@ -1,0 +1,28 @@
+# Rust
+**/target/
+
+# Node
+**/node_modules/
+
+# SvelteKit / Vite build output
+app/build/
+app/.svelte-kit/
+
+# Tauri generated
+app/src-tauri/gen/
+
+# Partial downloads
+*.dlpart
+
+# Local scratch / outputs
+out/
+*.original.md
+
+# OS / editor
+.DS_Store
+Thumbs.db
+
+# Secrets / env
+.env
+.env.*
+!.env.example

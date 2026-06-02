@@ -1,0 +1,26 @@
+[package]
+name = "dl-core"
+edition.workspace = true
+version.workspace = true
+authors.workspace = true
+description = "DLsite protocol + remote-zip range download engine"
+
+[lib]
+name = "dl_core"
+path = "src/lib.rs"
+
+[[bin]]
+name = "dl-probe"
+path = "src/bin/dl_probe.rs"
+
+[dependencies]
+reqwest.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+flate2.workspace = true
+futures-util.workspace = true
+encoding_rs.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+url.workspace = true
