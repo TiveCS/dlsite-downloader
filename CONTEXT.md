@@ -42,6 +42,7 @@ DLsite zip entry filenames are **Shift-JIS / CP932**, with the ZIP UTF-8 flag bi
 **DLsite's UI/APIs expose either per-file (optimized MP3) OR whole-work (original) — never per-file original directly.** But the whole-work `.zip` is range-capable, so per-file original is achievable at the HTTP layer via remote-zip range fetch.
 
 **Decision:** download **specific original-quality files** by reading the whole-work zip's central directory and range-fetching only the selected entries. Bandwidth ≈ sum of selected files, not the whole work.
+**Also shipped — "Download All Contents":** stream the entire archive verbatim to `[RJxxxx] Title.zip` (no inflate). Kept compressed → smaller on disk/wire than extracting everything; size shown up front. Same robustness (skip/retry/refresh/cancel).
 **Fallbacks:** split-zip works (range across the right part), and legacy `.rar`/`.exe` archives (no clean per-file → whole-work download).
 
 ## References

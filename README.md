@@ -13,7 +13,9 @@ Tired of grabbing a 17 GB work just to get a few `.wav` tracks? This app lets yo
 - 🎯 **Pick exact files** — browse a work's folder tree, check the tracks/images you want.
 - 💾 **Original quality** — real `.wav` / `.flac` / `.mp3` / images, not the compressed Play stream.
 - ⚡ **Only what you pick** — downloads just the selected files' bytes (not the full archive), so it's fast and small.
+- 📦 **Or grab everything** — "Download All Contents" saves the whole work as its compressed `.zip` (shows the size up front).
 - 🚀 **Parallel downloads** — configurable, with live progress, speed, and ETA.
+- ⏯️ **Resume & cancel** — already-downloaded files are skipped on re-run; failed files retry automatically; cancel anytime.
 - 🔑 **Easy login** — sign in through the real DLsite page (captcha / 2FA supported). Session is stored securely in Windows Credential Manager.
 - 🔄 **Auto-update** — the app updates itself when a new version ships.
 
@@ -36,8 +38,10 @@ Tired of grabbing a 17 GB work just to get a few `.wav` tracks? This app lets yo
 1. **Open the app** → click **Open DLsite login** → sign in on the popup. Your library loads automatically.
 2. **Pick a work** from the left list (filter by title or `RJ` code).
 3. **Choose files** — expand folders, tick individual files, or use **Select .wav / .flac / .mp3 / All**. Folder checkboxes select everything inside.
-4. Set the **output folder** and **parallel** count at the bottom.
-5. Click **Download**. Watch progress / speed / ETA in the bottom panel.
+4. Set the **output folder** (📁 picker) and **parallel** count at the bottom.
+5. Click **Download N** for the selected files, or **Download All Contents** to save the whole work as one compressed `.zip`. Watch progress / speed / ETA in the bottom panel.
+
+Re-running a download **skips files already on disk**, so an interrupted batch resumes where it left off. Use **Cancel** to stop anytime.
 
 Files are saved to:
 

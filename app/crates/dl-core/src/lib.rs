@@ -381,6 +381,116 @@ impl WorkArchive {
         file.flush().await.ok();
         Ok(written)
     }
+
+    /// Download the **whole archive** verbatim (the compressed `.zip`) to `dest`.
+    /// Smaller on disk + wire than extracting, since the bytes stay compressed.
+    /// Same robustness as `download_entry`: skip-existing, retry, refresh, cancel.
+    pub async fn download_whole<F>(
+        &self,
+        dest: &Path,
+        mut on_progress: F,
+        cancel: &AtomicBool,
+    ) -> Result<DownloadOutcome>
+    where
+        F: FnMut(u64, u64),
+    {
+        if let Ok(meta) = tokio::fs::metadata(dest).await {
+            if meta.len() == self.total {
+                return Ok(DownloadOutcome::Skipped);
+            }
+        }
+        if let Some(parent) = dest.parent() {
+            tokio::fs::create_dir_all(parent).await.ok();
+        }
+        let tmp = dest.with_extension("dlpart");
+
+        let mut last_err = None;
+        for attempt in 0..=MAX_RETRIES {
+            if cancel.load(Ordering::Relaxed) {
+                let _ = tokio::fs::remove_file(&tmp).await;
+                bail!("cancelled");
+            }
+            if attempt > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(500 * (1 << attempt))).await;
+                let _ = self.refresh().await;
+            }
+            match self.stream_range_to_file(0, self.total - 1, &tmp, &mut on_progress, cancel).await {
+                Ok(written) => {
+                    if written != self.total {
+                        let _ = tokio::fs::remove_file(&tmp).await;
+                        last_err = Some(anyhow!(
+                            "size mismatch: wrote {} expected {}",
+                            written, self.total
+                        ));
+                        continue;
+                    }
+                    tokio::fs::rename(&tmp, dest)
+                        .await
+                        .with_context(|| format!("finalizing {}", dest.display()))?;
+                    return Ok(DownloadOutcome::Downloaded(written));
+                }
+                Err(e) => {
+                    if is_cancelled(&e) {
+                        return Err(e);
+                    }
+                    let _ = tokio::fs::remove_file(&tmp).await;
+                    last_err = Some(e);
+                }
+            }
+        }
+        Err(last_err.unwrap_or_else(|| anyhow!("whole-archive download failed")))
+    }
+
+    /// Stream a raw byte range to `tmp` (no inflate). Used for whole-archive download.
+    async fn stream_range_to_file<F>(
+        &self,
+        start: u64,
+        end: u64,
+        tmp: &Path,
+        on_progress: &mut F,
+        cancel: &AtomicBool,
+    ) -> Result<u64>
+    where
+        F: FnMut(u64, u64),
+    {
+        use futures_util::StreamExt;
+        use tokio::io::AsyncWriteExt;
+
+        let mut file = tokio::fs::File::create(tmp)
+            .await
+            .with_context(|| format!("creating {}", tmp.display()))?;
+
+        let open = |u: Url| {
+            self.client
+                .get(u)
+                .header(RANGE, format!("bytes={start}-{end}"))
+                .send()
+        };
+        let mut resp = open(self.current_url().await).await?;
+        if resp.status() == StatusCode::FORBIDDEN {
+            self.refresh().await?;
+            resp = open(self.current_url().await).await?;
+        }
+        if resp.status() != StatusCode::PARTIAL_CONTENT {
+            bail!("whole-archive range: expected 206, got {}", resp.status());
+        }
+
+        let total = end - start + 1;
+        let mut written = 0u64;
+        let mut stream = resp.bytes_stream();
+        on_progress(0, total);
+        while let Some(chunk) = stream.next().await {
+            if cancel.load(Ordering::Relaxed) {
+                bail!("cancelled");
+            }
+            let chunk = chunk.context("reading download chunk")?;
+            written += chunk.len() as u64;
+            file.write_all(&chunk).await.context("writing output")?;
+            on_progress(written.min(total), total);
+        }
+        file.flush().await.ok();
+        Ok(written)
+    }
 }
 
 fn parse_central_directory(cd: &[u8]) -> Result<Vec<ZipEntry>> {

@@ -229,12 +229,19 @@ async fn list_works(state: State<'_, AppState>) -> Result<Vec<WorkSummary>, Stri
     purchases(&c).await.map_err(e2s)
 }
 
+#[derive(Serialize)]
+struct WorkFiles {
+    /// Total size of the whole archive (.zip) in bytes.
+    archive_size: u64,
+    files: Vec<FileEntry>,
+}
+
 #[tauri::command]
-async fn list_files(state: State<'_, AppState>, workno: String) -> Result<Vec<FileEntry>, String> {
+async fn list_files(state: State<'_, AppState>, workno: String) -> Result<WorkFiles, String> {
     let c = ensure_client(&state).await?;
     let arch = WorkArchive::resolve(&c, &workno).await.map_err(e2s)?;
     let ents = arch.list_entries().await.map_err(e2s)?;
-    Ok(ents
+    let files = ents
         .iter()
         .enumerate()
         .map(|(i, e)| FileEntry {
@@ -244,7 +251,11 @@ async fn list_files(state: State<'_, AppState>, workno: String) -> Result<Vec<Fi
             uncomp_size: e.uncomp_size,
             is_dir: e.is_dir(),
         })
-        .collect())
+        .collect();
+    Ok(WorkFiles {
+        archive_size: arch.total,
+        files,
+    })
 }
 
 /// Emit one progress/log event to the UI.
@@ -381,6 +392,68 @@ async fn download(
     }
 }
 
+/// Download the entire work as its compressed `.zip` into `out_dir`.
+#[tauri::command]
+async fn download_whole(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    workno: String,
+    work_folder: String,
+    out_dir: String,
+) -> Result<(), String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    let cancel = state.cancel.clone();
+    cancel.store(false, Ordering::Relaxed);
+
+    emit(&app, serde_json::json!({"phase": "resolving", "workno": workno, "msg": "Resolving download URL…"}));
+    let c = ensure_client(&state).await?;
+    let arch = WorkArchive::resolve(&c, &workno).await.map_err(e2s)?;
+
+    let dest = Path::new(&out_dir).join(format!("{}.zip", clean_seg(&work_folder)));
+    let total = arch.total;
+    emit(&app, serde_json::json!({
+        "phase": "start", "workno": workno, "files_total": 1, "total_bytes": total,
+        "concurrency": 1, "msg": format!("Downloading whole archive ({} )…", total)
+    }));
+    emit(&app, serde_json::json!({
+        "phase": "file-start", "workno": workno, "index": 0, "name": dest.display().to_string(),
+        "size": total, "msg": "↓ whole archive (.zip)"
+    }));
+
+    let app2 = app.clone();
+    let workno2 = workno.clone();
+    let last = std::sync::Arc::new(AtomicU64::new(0));
+    let res = arch
+        .download_whole(&dest, move |recv, size| {
+            let pct = if size > 0 { recv * 100 / size } else { 100 };
+            if pct != last.swap(pct, Ordering::Relaxed) {
+                emit(&app2, serde_json::json!({
+                    "phase": "progress", "workno": workno2, "index": 0,
+                    "received": recv, "size": size
+                }));
+            }
+        }, &cancel)
+        .await;
+
+    match res {
+        Ok(dl_core::DownloadOutcome::Skipped) => {
+            emit(&app, serde_json::json!({"phase": "file-done", "workno": workno, "index": 0, "size": total, "skipped": true, "msg": format!("⇄ already have {}", dest.display())}));
+        }
+        Ok(_) => {
+            emit(&app, serde_json::json!({"phase": "file-done", "workno": workno, "index": 0, "size": total, "msg": format!("✓ {}", dest.display())}));
+        }
+        Err(e) => {
+            let was_cancelled = cancel.load(Ordering::Relaxed);
+            emit(&app, serde_json::json!({"phase": if was_cancelled {"cancelled"} else {"error"}, "workno": workno, "index": 0, "msg": format!("✗ {}", e)}));
+            emit(&app, serde_json::json!({"phase": "complete", "workno": workno, "files_total": 1, "cancelled": was_cancelled, "msg": if was_cancelled {"Cancelled".into()} else {format!("Failed: {e}")}}));
+            return if was_cancelled || e.to_string().contains("cancelled") { Ok(()) } else { Err(e2s(e)) };
+        }
+    }
+    emit(&app, serde_json::json!({"phase": "complete", "workno": workno, "files_total": 1, "msg": "Done — whole archive"}));
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -398,6 +471,7 @@ pub fn run() {
             list_works,
             list_files,
             download,
+            download_whole,
             cancel_download
         ])
         .run(tauri::generate_context!())

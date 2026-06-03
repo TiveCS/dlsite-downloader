@@ -74,6 +74,7 @@
   let selectedWork = $state<Work | null>(null);
 
   let files = $state<FileEntry[]>([]);
+  let archiveSize = $state(0);
   let checked = $state<Set<number>>(new Set());
   let collapsed = $state<Set<string>>(new Set());
   let outDir = $state("C:\\Users\\ahmad\\Downloads\\DLsite");
@@ -429,12 +430,18 @@
   async function openWork(w: Work) {
     selectedWork = w;
     files = [];
+    archiveSize = 0;
     checked = new Set();
     collapsed = new Set();
     busy = true;
     error = "";
     try {
-      files = await invoke<FileEntry[]>("list_files", { workno: w.workno });
+      const res = await invoke<{ archive_size: number; files: FileEntry[] }>(
+        "list_files",
+        { workno: w.workno },
+      );
+      files = res.files;
+      archiveSize = res.archive_size;
       // collapse all folders initially
       const c = new Set<string>();
       const walk = (nodes: TreeNode[]) => {
@@ -465,6 +472,33 @@
     downloading = false;
     polling = false;
     phase = "login";
+  }
+
+  async function startWholeDownload() {
+    if (!selectedWork) return;
+    downloading = true;
+    panelOpen = true;
+    error = "";
+    log = [];
+    recvByIdx = new Map();
+    totalBytes = 0;
+    filesTotal = 1;
+    doneCount = 0;
+    etaText = "";
+    speedText = "";
+    lastSample = { t: 0, bytes: 0, speed: 0 };
+    addLog(`Starting whole archive → ${outDir}`);
+    try {
+      await invoke("download_whole", {
+        workno: selectedWork.workno,
+        workFolder: `[${selectedWork.workno}] ${selectedWork.title}`,
+        outDir,
+      });
+    } catch (e) {
+      error = String(e);
+      addLog(String(e), "err");
+      downloading = false;
+    }
   }
 
   async function startDownload() {
@@ -676,6 +710,12 @@
                 onclick={cancelDownload}>{canceling ? "Cancelling…" : "Cancel"}</button
               >
             {:else}
+              <button
+                class="rounded bg-zinc-800 px-3 py-2 text-sm hover:bg-zinc-700"
+                title="Download the whole work as a compressed .zip"
+                onclick={startWholeDownload}
+                >Download All Contents{archiveSize ? ` (${fmt(archiveSize)})` : ""}</button
+              >
               <button
                 class="rounded bg-emerald-600 px-4 py-2 text-sm font-medium hover:bg-emerald-500 disabled:opacity-50"
                 disabled={checked.size === 0}

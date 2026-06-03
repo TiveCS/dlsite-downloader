@@ -198,6 +198,18 @@ like `■1_本編『SEありWAV』`), and each path segment is sanitized for Win
 
 ---
 
+## Whole-work download
+
+"Download All Contents" skips the central-directory dance entirely: it streams
+the **full byte range** (`0 … total-1`) of the resolved archive straight to
+`<root>/[RJxxxxxx] Title.zip`, with no inflate. The bytes stay **compressed**, so
+this is *smaller* than extracting every file (and the size is known up front from
+`Content-Range`, shown on the button). It shares the same robustness as per-file:
+skip-if-present, retry, signed-URL refresh on `403`, and cancellation.
+
+So per work you choose: per-file (range-fetch selected entries, inflated to real
+files) or whole-archive (one compressed `.zip`).
+
 ## Step 6 — Robustness: skip, retry, refresh, cancel
 
 - **Skip / resume.** Before downloading, if the final file already exists with the
