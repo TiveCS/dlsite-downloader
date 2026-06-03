@@ -4,6 +4,7 @@
   import { onMount } from "svelte";
   import { check } from "@tauri-apps/plugin-updater";
   import { relaunch } from "@tauri-apps/plugin-process";
+  import { open as openDialog } from "@tauri-apps/plugin-dialog";
   import {
     ChevronRight,
     Folder,
@@ -79,6 +80,20 @@
 
   // ----- settings -----
   let concurrency = $state(3);
+  let canceling = $state(false);
+
+  async function pickFolder() {
+    try {
+      const dir = await openDialog({ directory: true, defaultPath: outDir });
+      if (typeof dir === "string") outDir = dir;
+    } catch (_) {}
+  }
+  async function cancelDownload() {
+    canceling = true;
+    try {
+      await invoke("cancel_download");
+    } catch (_) {}
+  }
 
   // ----- auto-update -----
   let updateVersion = $state("");
@@ -348,14 +363,18 @@
           m.set(p.index, p.size ?? m.get(p.index) ?? 0);
           recvByIdx = m;
           doneCount += 1;
-          addLog(p.msg, "ok");
+          addLog(p.msg, p.skipped ? "info" : "ok");
           break;
         }
         case "complete":
           downloading = false;
+          canceling = false;
           etaText = "";
           speedText = "";
-          addLog(p.msg, "ok");
+          addLog(p.msg, p.cancelled ? "info" : "ok");
+          break;
+        case "cancelled":
+          addLog(p.msg, "info");
           break;
         case "error":
           addLog(p.msg, "err");
@@ -641,17 +660,28 @@
           <!-- sticky footer: out dir + concurrency + download -->
           <div class="sticky bottom-0 z-10 flex items-center gap-2 border-t border-zinc-800 bg-zinc-950 px-4 py-3">
             <input class="flex-1 rounded bg-zinc-900 px-3 py-2 text-sm outline-none ring-1 ring-zinc-800" bind:value={outDir} />
+            <button class="rounded bg-zinc-800 px-3 py-2 text-sm hover:bg-zinc-700" title="Choose folder" onclick={pickFolder}>
+              <Folder size={16} class="text-amber-400" />
+            </button>
             <label class="flex items-center gap-1.5 text-xs text-zinc-400" title="Parallel downloads">
               <span>parallel</span>
               <select class="rounded bg-zinc-900 px-2 py-2 text-sm ring-1 ring-zinc-800 outline-none" bind:value={concurrency}>
                 {#each [1, 2, 3, 4, 5, 6] as n}<option value={n}>{n}</option>{/each}
               </select>
             </label>
-            <button
-              class="rounded bg-emerald-600 px-4 py-2 text-sm font-medium hover:bg-emerald-500 disabled:opacity-50"
-              disabled={downloading || checked.size === 0}
-              onclick={startDownload}>{downloading ? "Downloading…" : `Download ${checked.size}`}</button
-            >
+            {#if downloading}
+              <button
+                class="rounded bg-red-700 px-4 py-2 text-sm font-medium hover:bg-red-600 disabled:opacity-50"
+                disabled={canceling}
+                onclick={cancelDownload}>{canceling ? "Cancelling…" : "Cancel"}</button
+              >
+            {:else}
+              <button
+                class="rounded bg-emerald-600 px-4 py-2 text-sm font-medium hover:bg-emerald-500 disabled:opacity-50"
+                disabled={checked.size === 0}
+                onclick={startDownload}>Download {checked.size}</button
+              >
+            {/if}
           </div>
         {/if}
       </section>

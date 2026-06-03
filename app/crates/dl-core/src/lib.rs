@@ -11,6 +11,7 @@
 //! NOTE: 32-bit ZIP offsets only for now. Works >4 GB use ZIP64 (EOCD64) -> TODO.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -23,6 +24,18 @@ const UA: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Gecko/20100101 Firefox/130.0";
 const DL_API: &str = "https://play.dlsite.com/api/v3/download";
 const MAX_REDIRECTS: usize = 12;
+const MAX_RETRIES: u32 = 3;
+
+/// Result of a single-file download.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DownloadOutcome {
+    Downloaded(u64),
+    Skipped,
+}
+
+fn is_cancelled(e: &anyhow::Error) -> bool {
+    e.to_string().contains("cancelled")
+}
 
 /// One file inside the work's ZIP.
 #[derive(Debug, Clone)]
@@ -214,14 +227,76 @@ impl WorkArchive {
         parse_central_directory(&cd)
     }
 
-    /// Download one entry by streaming its byte range, inflating on the fly,
-    /// writing to `dest`. `on_progress(received_compressed, total_compressed)`
-    /// fires as chunks arrive so the UI can show a live %.
+    /// Download one entry to `dest`, with skip-existing, retry on transient
+    /// errors (network blips, mid-stream signed-URL expiry → refresh + restart),
+    /// and cancellation. `on_progress(received_compressed, total_compressed)`
+    /// fires as chunks arrive. `cancel` is polled between chunks.
     pub async fn download_entry<F>(
         &self,
         entry: &ZipEntry,
         dest: &Path,
         mut on_progress: F,
+        cancel: &AtomicBool,
+    ) -> Result<DownloadOutcome>
+    where
+        F: FnMut(u64, u64),
+    {
+        // Skip if the final file is already present with the right size.
+        if let Ok(meta) = tokio::fs::metadata(dest).await {
+            if meta.len() == entry.uncomp_size {
+                return Ok(DownloadOutcome::Skipped);
+            }
+        }
+        if let Some(parent) = dest.parent() {
+            tokio::fs::create_dir_all(parent).await.ok();
+        }
+        let tmp = dest.with_extension("dlpart");
+
+        let mut last_err = None;
+        for attempt in 0..=MAX_RETRIES {
+            if cancel.load(Ordering::Relaxed) {
+                let _ = tokio::fs::remove_file(&tmp).await;
+                bail!("cancelled");
+            }
+            if attempt > 0 {
+                // backoff, and re-resolve the signed URL (covers expiry).
+                tokio::time::sleep(std::time::Duration::from_millis(500 * (1 << attempt))).await;
+                let _ = self.refresh().await;
+            }
+            match self.stream_to_file(entry, &tmp, &mut on_progress, cancel).await {
+                Ok(written) => {
+                    if written != entry.uncomp_size {
+                        let _ = tokio::fs::remove_file(&tmp).await;
+                        last_err = Some(anyhow!(
+                            "size mismatch for {}: wrote {} expected {}",
+                            entry.name, written, entry.uncomp_size
+                        ));
+                        continue;
+                    }
+                    tokio::fs::rename(&tmp, dest)
+                        .await
+                        .with_context(|| format!("finalizing {}", dest.display()))?;
+                    return Ok(DownloadOutcome::Downloaded(written));
+                }
+                Err(e) => {
+                    if is_cancelled(&e) {
+                        return Err(e);
+                    }
+                    let _ = tokio::fs::remove_file(&tmp).await;
+                    last_err = Some(e);
+                }
+            }
+        }
+        Err(last_err.unwrap_or_else(|| anyhow!("download failed for {}", entry.name)))
+    }
+
+    /// One streaming attempt: open range, inflate on the fly, write to `tmp`.
+    async fn stream_to_file<F>(
+        &self,
+        entry: &ZipEntry,
+        tmp: &Path,
+        on_progress: &mut F,
+        cancel: &AtomicBool,
     ) -> Result<u64>
     where
         F: FnMut(u64, u64),
@@ -231,7 +306,7 @@ impl WorkArchive {
         use std::io::Write;
         use tokio::io::AsyncWriteExt;
 
-        // Local header lengths can differ from the central directory — read them fresh.
+        // Local header lengths can differ from the central directory — read fresh.
         let lh = self
             .range(entry.local_header_offset, entry.local_header_offset + 29)
             .await?;
@@ -243,12 +318,7 @@ impl WorkArchive {
         let data_start = entry.local_header_offset + 30 + nlen + elen;
         let data_end = data_start + entry.comp_size - 1;
 
-        if let Some(parent) = dest.parent() {
-            tokio::fs::create_dir_all(parent).await.ok();
-        }
-        // Write to a temp file, rename on success (atomic, resumable-friendly).
-        let tmp = dest.with_extension("dlpart");
-        let mut file = tokio::fs::File::create(&tmp)
+        let mut file = tokio::fs::File::create(tmp)
             .await
             .with_context(|| format!("creating {}", tmp.display()))?;
 
@@ -272,18 +342,17 @@ impl WorkArchive {
         let mut received = 0u64;
         let mut written = 0u64;
         let mut stream = resp.bytes_stream();
-
-        // For stored (method 0) write raw; for deflate (8) inflate streaming.
-        let mut inflater = if entry.method == 8 {
-            Some(DeflateWriter::new(Vec::with_capacity(64 * 1024)))
-        } else if entry.method == 0 {
-            None
-        } else {
-            bail!("unsupported compression method {} for {}", entry.method, entry.name);
+        let mut inflater = match entry.method {
+            8 => Some(DeflateWriter::new(Vec::with_capacity(64 * 1024))),
+            0 => None,
+            m => bail!("unsupported compression method {m} for {}", entry.name),
         };
 
         on_progress(0, total);
         while let Some(chunk) = stream.next().await {
+            if cancel.load(Ordering::Relaxed) {
+                bail!("cancelled");
+            }
             let chunk = chunk.context("reading download chunk")?;
             received += chunk.len() as u64;
             match inflater.as_mut() {
@@ -310,20 +379,6 @@ impl WorkArchive {
             }
         }
         file.flush().await.ok();
-        drop(file);
-
-        if written != entry.uncomp_size {
-            let _ = tokio::fs::remove_file(&tmp).await;
-            bail!(
-                "size mismatch for {}: wrote {} expected {}",
-                entry.name,
-                written,
-                entry.uncomp_size
-            );
-        }
-        tokio::fs::rename(&tmp, dest)
-            .await
-            .with_context(|| format!("finalizing {}", dest.display()))?;
         Ok(written)
     }
 }

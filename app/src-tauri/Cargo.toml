@@ -27,3 +27,4 @@ anyhow = { workspace = true }
 keyring = { version = "3", features = ["windows-native"] }
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
+tauri-plugin-dialog = "2"

@@ -19,6 +19,8 @@ const LOGIN_URL: &str = "https://play.dlsite.com/login";
 struct AppState {
     /// Cached authed HTTP client, built from the stored session cookies.
     client: RwLock<Option<Client>>,
+    /// Set true to cancel the in-flight download batch.
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 fn e2s<E: std::fmt::Display>(e: E) -> String {
@@ -213,6 +215,14 @@ async fn logout(state: State<'_, AppState>) -> Result<(), String> {
     Ok(())
 }
 
+/// Signal the in-flight download batch to stop.
+#[tauri::command]
+fn cancel_download(state: State<'_, AppState>) {
+    state
+        .cancel
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 #[tauri::command]
 async fn list_works(state: State<'_, AppState>) -> Result<Vec<WorkSummary>, String> {
     let c = ensure_client(&state).await?;
@@ -259,6 +269,8 @@ async fn download(
     use tokio::sync::Semaphore;
 
     let conc = concurrency.unwrap_or(3).clamp(1, 8);
+    let cancel = state.cancel.clone();
+    cancel.store(false, Ordering::Relaxed); // reset for this batch
 
     emit(&app, serde_json::json!({"phase": "resolving", "workno": workno, "msg": "Resolving download URL…"}));
     let c = ensure_client(&state).await?;
@@ -283,11 +295,15 @@ async fn download(
     let mut handles = Vec::new();
 
     for &idx in &files {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
         let permit = sem.clone().acquire_owned().await.map_err(e2s)?;
         let arch = arch.clone();
         let ents = ents.clone();
         let app = app.clone();
         let workno = workno.clone();
+        let cancel = cancel.clone();
         let dest = work_join(root, &work_folder, &ents[idx].name);
 
         handles.push(tokio::spawn(async move {
@@ -302,7 +318,6 @@ async fn download(
             let last = Arc::new(AtomicU64::new(0));
             let res = arch
                 .download_entry(&entry, &dest, move |recv, size| {
-                    // throttle to whole-percent changes to avoid flooding IPC
                     let pct = if size > 0 { recv * 100 / size } else { 100 };
                     if pct != last.swap(pct, Ordering::Relaxed) {
                         emit(&app2, serde_json::json!({
@@ -310,9 +325,17 @@ async fn download(
                             "received": recv, "size": size
                         }));
                     }
-                })
+                }, &cancel)
                 .await;
             match res {
+                Ok(dl_core::DownloadOutcome::Skipped) => {
+                    emit(&app, serde_json::json!({
+                        "phase": "file-done", "workno": workno, "index": idx, "name": entry.name,
+                        "size": entry.comp_size, "skipped": true,
+                        "msg": format!("⇄ already have {}", entry.name)
+                    }));
+                    Ok(())
+                }
                 Ok(_) => {
                     emit(&app, serde_json::json!({
                         "phase": "file-done", "workno": workno, "index": idx, "name": entry.name,
@@ -321,8 +344,9 @@ async fn download(
                     Ok(())
                 }
                 Err(e) => {
+                    let phase = if e.to_string().contains("cancelled") { "cancelled" } else { "error" };
                     emit(&app, serde_json::json!({
-                        "phase": "error", "workno": workno, "index": idx, "name": entry.name,
+                        "phase": phase, "workno": workno, "index": idx, "name": entry.name,
                         "msg": format!("✗ {}: {}", entry.name, e)
                     }));
                     Err(e2s(e))
@@ -343,10 +367,17 @@ async fn download(
             }
         }
     }
-    emit(&app, serde_json::json!({"phase": "complete", "workno": workno, "files_total": total, "msg": format!("Done — {} files", total)}));
+    let was_cancelled = cancel.load(Ordering::Relaxed);
+    let msg = if was_cancelled {
+        "Cancelled".to_string()
+    } else {
+        format!("Done — {total} files")
+    };
+    emit(&app, serde_json::json!({"phase": "complete", "workno": workno, "files_total": total, "cancelled": was_cancelled, "msg": msg}));
+    // Swallow per-file "cancelled" errors so cancel isn't surfaced as a failure.
     match first_err {
-        Some(e) => Err(e),
-        None => Ok(()),
+        Some(e) if !was_cancelled && !e.contains("cancelled") => Err(e),
+        _ => Ok(()),
     }
 }
 
@@ -356,6 +387,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_dialog::init())
         .manage(AppState::default())
         .invoke_handler(tauri::generate_handler![
             has_session,
@@ -365,7 +397,8 @@ pub fn run() {
             logout,
             list_works,
             list_files,
-            download
+            download,
+            cancel_download
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

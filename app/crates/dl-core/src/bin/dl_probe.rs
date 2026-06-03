@@ -109,15 +109,21 @@ async fn main() -> Result<()> {
             entry.comp_size,
             dest.display()
         );
-        let n = archive
-            .download_entry(entry, &dest, |recv, total| {
-                if total > 0 {
-                    eprint!("\r  {:>3}%", recv * 100 / total);
-                }
-            })
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let outcome = archive
+            .download_entry(
+                entry,
+                &dest,
+                |recv, total| {
+                    if total > 0 {
+                        eprint!("\r  {:>3}%", recv * 100 / total);
+                    }
+                },
+                &cancel,
+            )
             .await?;
         eprintln!();
-        println!("\nOK: wrote {n} bytes to {}", dest.display());
+        println!("\nOK: {outcome:?} -> {}", dest.display());
     } else {
         println!("\n(no --index / --smallest given; listing only)");
     }
